@@ -29,7 +29,7 @@ erDiagram
     SKILLS {
         uuid id PK
         varchar skill_name UK
-    }
+    }yes
 
     MENTOR_SKILLS {
         uuid id PK
