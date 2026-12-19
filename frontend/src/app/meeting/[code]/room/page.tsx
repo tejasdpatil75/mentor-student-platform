@@ -25,6 +25,7 @@ export default function MeetingRoom() {
   const peerRef = useRef<Instance | null>(null);
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
 
   const startedRef = useRef(false);
   const pendingSignalsRef = useRef<SignalData[]>([]);
@@ -35,6 +36,7 @@ export default function MeetingRoom() {
   const [micOn, setMicOn] = useState(true);
   const [speakerOn, setSpeakerOn] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [message, setMessage] = useState("Connecting to meeting...");
 
   useEffect(() => {
@@ -50,7 +52,6 @@ export default function MeetingRoom() {
           return;
         }
 
-        // Get the current authenticated session.
         const { data: sessionData, error: sessionError } =
           await supabase.auth.getSession();
 
@@ -60,7 +61,6 @@ export default function MeetingRoom() {
           throw new Error("Your login session has expired. Please log in again.");
         }
 
-        // Set JWT for private Supabase Realtime channels.
         await supabase.realtime.setAuth(
           sessionData.session.access_token
         );
@@ -134,7 +134,6 @@ export default function MeetingRoom() {
 
         channelRef.current = channel;
 
-        // Receive WebRTC signals from the other participant.
         channel.on("broadcast", { event: "signal" }, ({ payload }) => {
           const signal = payload?.signal as SignalData | undefined;
 
@@ -151,7 +150,6 @@ export default function MeetingRoom() {
           }
         });
 
-        // Detect when both participants are present.
         channel.on("presence", { event: "sync" }, () => {
           const users = channel.presenceState();
           const userCount = Object.keys(users).length;
@@ -178,7 +176,6 @@ export default function MeetingRoom() {
 
             peerRef.current = peer;
 
-            // Send WebRTC offer or answer.
             peer.on("signal", async (signal) => {
               try {
                 const result = await channel.send({
@@ -195,7 +192,6 @@ export default function MeetingRoom() {
               }
             });
 
-            // Receive remote video and audio.
             peer.on("stream", (remoteStream) => {
               console.log("Remote media stream received.");
 
@@ -225,7 +221,6 @@ export default function MeetingRoom() {
               setMessage("Connection error. Please try again.");
             });
 
-            // Process signals received before peer creation.
             const queuedSignals = [...pendingSignalsRef.current];
             pendingSignalsRef.current = [];
 
@@ -239,7 +234,6 @@ export default function MeetingRoom() {
           }
         });
 
-        // Subscribe and log the actual Supabase error.
         await new Promise<void>((resolve, reject) => {
           channel.subscribe((status, error) => {
             console.log("SUPABASE CHANNEL STATUS:", status);
@@ -306,6 +300,9 @@ export default function MeetingRoom() {
         channelRef.current = null;
       }
 
+      screenStreamRef.current?.getTracks().forEach((track) => track.stop());
+      screenStreamRef.current = null;
+
       localStreamRef.current?.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
     };
@@ -326,6 +323,94 @@ export default function MeetingRoom() {
     if (track) {
       track.enabled = !track.enabled;
       setMicOn(track.enabled);
+    }
+  }
+
+  async function startScreenSharing() {
+    try {
+      const peer = peerRef.current;
+      const localStream = localStreamRef.current;
+      const cameraTrack = localStream?.getVideoTracks()[0];
+
+      if (!peer || !localStream || !cameraTrack) {
+        setMessage("Meeting connection is not ready.");
+        return;
+      }
+
+      const screenStream =
+        await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: false,
+        });
+
+      const screenTrack = screenStream.getVideoTracks()[0];
+
+      if (!screenTrack) {
+        screenStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      screenStreamRef.current = screenStream;
+
+      peer.replaceTrack(cameraTrack, screenTrack, localStream);
+
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = screenStream;
+        localVideoRef.current.play().catch(() => {});
+      }
+
+      setIsSharingScreen(true);
+      setMessage("You are sharing your screen.");
+
+      screenTrack.onended = () => {
+        stopScreenSharing();
+      };
+
+      console.log("Screen sharing started.");
+    } catch (error) {
+      console.error("Screen sharing error:", error);
+
+      if (error instanceof Error && error.name === "NotAllowedError") {
+        setMessage("Screen sharing permission was cancelled.");
+      } else {
+        setMessage("Unable to start screen sharing.");
+      }
+    }
+  }
+
+  async function stopScreenSharing() {
+    const localStream = localStreamRef.current;
+    const screenStream = screenStreamRef.current;
+    const peer = peerRef.current;
+
+    const cameraTrack = localStream?.getVideoTracks()[0];
+    const screenTrack = screenStream?.getVideoTracks()[0];
+
+    if (!screenStream) return;
+
+    try {
+      if (peer && cameraTrack && screenTrack) {
+        peer.replaceTrack(screenTrack, cameraTrack, localStream!);
+      }
+
+      screenStream.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
+
+      screenStreamRef.current = null;
+
+      if (localVideoRef.current && localStream) {
+        localVideoRef.current.srcObject = localStream;
+        localVideoRef.current.play().catch(() => {});
+      }
+
+      setIsSharingScreen(false);
+      setMessage("Screen sharing stopped.");
+      console.log("Screen sharing stopped.");
+    } catch (error) {
+      console.error("Unable to stop screen sharing:", error);
+      setMessage("Unable to restore camera video.");
     }
   }
 
@@ -350,6 +435,9 @@ export default function MeetingRoom() {
       await supabase.removeChannel(channelRef.current);
       channelRef.current = null;
     }
+
+    screenStreamRef.current?.getTracks().forEach((track) => track.stop());
+    screenStreamRef.current = null;
 
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
@@ -382,7 +470,9 @@ export default function MeetingRoom() {
             playsInline
             className="w-full aspect-video object-cover"
           />
-          <p className="p-3 text-sm">You</p>
+          <p className="p-3 text-sm">
+            You {isSharingScreen ? "(Sharing screen)" : ""}
+          </p>
         </div>
 
         <div className="bg-gray-800 rounded-xl overflow-hidden">
@@ -400,7 +490,7 @@ export default function MeetingRoom() {
       <div className="flex justify-center gap-4 mt-8 flex-wrap">
         <button
           onClick={toggleCamera}
-          disabled={loading}
+          disabled={loading || isSharingScreen}
           className="px-6 py-3 rounded-lg bg-blue-600 disabled:opacity-50"
         >
           {cameraOn ? "Camera ON" : "Camera OFF"}
@@ -413,6 +503,23 @@ export default function MeetingRoom() {
         >
           {micOn ? "Mic ON" : "Mic OFF"}
         </button>
+
+        {!isSharingScreen ? (
+          <button
+            onClick={startScreenSharing}
+            disabled={!connected || loading}
+            className="px-6 py-3 rounded-lg bg-purple-600 disabled:opacity-50"
+          >
+            Share Screen
+          </button>
+        ) : (
+          <button
+            onClick={stopScreenSharing}
+            className="px-6 py-3 rounded-lg bg-orange-600"
+          >
+            Stop Sharing
+          </button>
+        )}
 
         <button
           onClick={enableSpeaker}
