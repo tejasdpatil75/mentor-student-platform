@@ -5,7 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Peer from "simple-peer";
 import type { Instance, SignalData } from "simple-peer";
+import * as Y from "yjs";
 import { supabase } from "../../../lib/supabase";
+import CodeEditor from "../../../components/CodeEditor";
 
 type Meeting = {
   id: string;
@@ -13,6 +15,9 @@ type Meeting = {
   host_id: string;
   status: string;
 };
+
+const DEFAULT_CODE =
+  "// Welcome to MentorConnect!\n// Start writing your code here.\n";
 
 export default function MeetingRoom() {
   const params = useParams();
@@ -30,6 +35,10 @@ export default function MeetingRoom() {
   const startedRef = useRef(false);
   const pendingSignalsRef = useRef<SignalData[]>([]);
 
+  const yDocRef = useRef<Y.Doc | null>(null);
+  const yTextRef = useRef<Y.Text | null>(null);
+  const ySettingsRef = useRef<Y.Map<string> | null>(null);
+
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [loading, setLoading] = useState(true);
   const [cameraOn, setCameraOn] = useState(true);
@@ -39,8 +48,14 @@ export default function MeetingRoom() {
   const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [message, setMessage] = useState("Connecting to meeting...");
 
+  const [editorCode, setEditorCode] = useState(DEFAULT_CODE);
+  const [editorLanguage, setEditorLanguage] = useState<
+    "javascript" | "python"
+  >("javascript");
+
   useEffect(() => {
     let mounted = true;
+    let yDoc: Y.Doc | null = null;
 
     async function startMeeting() {
       try {
@@ -100,6 +115,35 @@ export default function MeetingRoom() {
 
         setMeeting(meetingData);
 
+        // Create the shared Yjs document.
+        yDoc = new Y.Doc();
+
+        const sharedText = yDoc.getText("meeting-code");
+        const sharedSettings = yDoc.getMap<string>("meeting-settings");
+
+        yDocRef.current = yDoc;
+        yTextRef.current = sharedText;
+        ySettingsRef.current = sharedSettings;
+
+        // The host initializes the editor's default content.
+        if (isHost) {
+          if (sharedText.length === 0) {
+            sharedText.insert(0, DEFAULT_CODE);
+          }
+
+          if (!sharedSettings.has("language")) {
+            sharedSettings.set("language", "javascript");
+          }
+        }
+
+        setEditorCode(sharedText.toString());
+
+        const savedLanguage = sharedSettings.get("language");
+
+        if (savedLanguage === "javascript" || savedLanguage === "python") {
+          setEditorLanguage(savedLanguage);
+        }
+
         const stream = await navigator.mediaDevices.getUserMedia({
           video: true,
           audio: true,
@@ -134,6 +178,84 @@ export default function MeetingRoom() {
 
         channelRef.current = channel;
 
+        // Broadcast Yjs document updates to other participants.
+        yDoc.on("update", (update: Uint8Array, origin: unknown) => {
+          if (origin === "remote" || !mounted) return;
+
+          channel.send({
+            type: "broadcast",
+            event: "yjs-update",
+            payload: {
+              update: Array.from(update),
+            },
+          }).catch((error) => {
+            console.error("Unable to broadcast editor update:", error);
+          });
+        });
+
+        // Update React state whenever the shared document changes.
+        yDoc.on("update", () => {
+          if (!mounted) return;
+
+          setEditorCode(sharedText.toString());
+
+          const language = sharedSettings.get("language");
+
+          if (language === "javascript" || language === "python") {
+            setEditorLanguage(language);
+          }
+        });
+
+        // Receive shared document updates.
+        channel.on("broadcast", { event: "yjs-update" }, ({ payload }) => {
+          if (!mounted || !Array.isArray(payload?.update)) return;
+
+          try {
+            Y.applyUpdate(
+              yDoc!,
+              new Uint8Array(payload.update),
+              "remote"
+            );
+          } catch (error) {
+            console.error("Unable to apply editor update:", error);
+          }
+        });
+
+        // A participant requests the current document state.
+        channel.on("broadcast", { event: "yjs-sync-request" }, async ({ payload }) => {
+          if (!mounted || payload?.userId === authData.user.id) return;
+
+          try {
+            const state = Y.encodeStateAsUpdate(yDoc!);
+
+            await channel.send({
+              type: "broadcast",
+              event: "yjs-sync-response",
+              payload: {
+                userId: authData.user.id,
+                update: Array.from(state),
+              },
+            });
+          } catch (error) {
+            console.error("Unable to send editor state:", error);
+          }
+        });
+
+        // Receive the current document state from another participant.
+        channel.on("broadcast", { event: "yjs-sync-response" }, ({ payload }) => {
+          if (!mounted || !Array.isArray(payload?.update)) return;
+
+          try {
+            Y.applyUpdate(
+              yDoc!,
+              new Uint8Array(payload.update),
+              "remote"
+            );
+          } catch (error) {
+            console.error("Unable to synchronize editor state:", error);
+          }
+        });
+
         channel.on("broadcast", { event: "signal" }, ({ payload }) => {
           const signal = payload?.signal as SignalData | undefined;
 
@@ -155,6 +277,15 @@ export default function MeetingRoom() {
           const userCount = Object.keys(users).length;
 
           console.log("Meeting participants detected:", userCount);
+
+          // Request the latest shared editor state.
+          channel.send({
+            type: "broadcast",
+            event: "yjs-sync-request",
+            payload: { userId: authData.user.id },
+          }).catch((error) => {
+            console.error("Editor sync request failed:", error);
+          });
 
           if (userCount >= 2 && !startedRef.current) {
             startedRef.current = true;
@@ -268,6 +399,13 @@ export default function MeetingRoom() {
           joined_at: new Date().toISOString(),
         });
 
+        // Ask for the current editor state after joining.
+        await channel.send({
+          type: "broadcast",
+          event: "yjs-sync-request",
+          payload: { userId: authData.user.id },
+        });
+
         setMessage("Waiting for the other participant...");
         setLoading(false);
       } catch (error) {
@@ -305,8 +443,58 @@ export default function MeetingRoom() {
 
       localStreamRef.current?.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
+
+      yDoc?.destroy();
+      yDocRef.current = null;
+      yTextRef.current = null;
+      ySettingsRef.current = null;
     };
   }, [code, router]);
+
+  function handleEditorCodeChange(value: string) {
+    const sharedText = yTextRef.current;
+
+    if (!sharedText) return;
+
+    const currentText = sharedText.toString();
+
+    let start = 0;
+
+    while (
+      start < currentText.length &&
+      start < value.length &&
+      currentText[start] === value[start]
+    ) {
+      start++;
+    }
+
+    let oldEnd = currentText.length;
+    let newEnd = value.length;
+
+    while (
+      oldEnd > start &&
+      newEnd > start &&
+      currentText[oldEnd - 1] === value[newEnd - 1]
+    ) {
+      oldEnd--;
+      newEnd--;
+    }
+
+    if (oldEnd > start) {
+      sharedText.delete(start, oldEnd - start);
+    }
+
+    if (newEnd > start) {
+      sharedText.insert(start, value.slice(start, newEnd));
+    }
+
+    setEditorCode(value);
+  }
+
+  function handleLanguageChange(value: "javascript" | "python") {
+    setEditorLanguage(value);
+    ySettingsRef.current?.set("language", value);
+  }
 
   function toggleCamera() {
     const track = localStreamRef.current?.getVideoTracks()[0];
@@ -337,11 +525,10 @@ export default function MeetingRoom() {
         return;
       }
 
-      const screenStream =
-        await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: false,
-        });
+      const screenStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
 
       const screenTrack = screenStream.getVideoTracks()[0];
 
@@ -389,8 +576,8 @@ export default function MeetingRoom() {
     if (!screenStream) return;
 
     try {
-      if (peer && cameraTrack && screenTrack) {
-        peer.replaceTrack(screenTrack, cameraTrack, localStream!);
+      if (peer && cameraTrack && screenTrack && localStream) {
+        peer.replaceTrack(screenTrack, cameraTrack, localStream);
       }
 
       screenStream.getTracks().forEach((track) => {
@@ -539,6 +726,15 @@ export default function MeetingRoom() {
       <p className="text-center mt-6 text-sm text-gray-400">
         {connected ? "Live connection active" : "Waiting for connection"}
       </p>
+
+      <section className="max-w-6xl mx-auto mt-10 mb-8">
+        <CodeEditor
+          code={editorCode}
+          language={editorLanguage}
+          onCodeChange={handleEditorCodeChange}
+          onLanguageChange={handleLanguageChange}
+        />
+      </section>
     </main>
   );
 }
