@@ -9,6 +9,7 @@ type Meeting = {
   id: string;
   title: string;
   meeting_code: string;
+  host_id: string;
   status: string;
   join_mode: string;
   is_locked: boolean;
@@ -28,37 +29,52 @@ export default function MeetingPage() {
 
   const [joining, setJoining] = useState(false);
   const [entering, setEntering] = useState(false);
-  const [entered, setEntered] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState("");
   const [joinMessage, setJoinMessage] = useState("");
   const [joinError, setJoinError] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+
     async function getMeeting() {
       const { data: authData, error: authError } =
         await supabase.auth.getUser();
 
       if (authError || !authData.user) {
-        router.push("/login");
+        router.replace("/login");
         return;
       }
 
       const { data, error } = await supabase
         .from("meetings")
-        .select("id, title, meeting_code, status, join_mode, is_locked")
+        .select(
+          "id, title, meeting_code, host_id, status, join_mode, is_locked"
+        )
         .eq("meeting_code", code.toUpperCase())
         .single();
 
       if (error || !data) {
-        setErrorMessage("Meeting not found. Please check the meeting link.");
-        setLoading(false);
+        if (!cancelled) {
+          setErrorMessage("Meeting not found. Please check the meeting link.");
+          setLoading(false);
+        }
         return;
       }
 
       if (data.status !== "active") {
-        setErrorMessage("This meeting has already ended.");
-        setLoading(false);
+        if (!cancelled) {
+          setErrorMessage("This meeting has already ended.");
+          setLoading(false);
+        }
+        return;
+      }
+
+      if (cancelled) return;
+
+      // Host goes directly to the live meeting room.
+      if (data.host_id === authData.user.id) {
+        router.replace(`/meeting/${code.toUpperCase()}/room`);
         return;
       }
 
@@ -71,6 +87,8 @@ export default function MeetingPage() {
           .eq("meeting_id", data.id)
           .eq("user_id", authData.user.id)
           .maybeSingle();
+
+      if (cancelled) return;
 
       if (participantError) {
         console.error("Participant status error:", participantError);
@@ -87,6 +105,10 @@ export default function MeetingPage() {
     }
 
     getMeeting();
+
+    return () => {
+      cancelled = true;
+    };
   }, [code, router]);
 
   async function handleJoinMeeting() {
@@ -111,11 +133,11 @@ export default function MeetingPage() {
       if (status === "waiting") {
         setParticipantStatus("waiting");
         setJoinMessage(
-          "Your request has been sent. Please wait for the host to approve you."
+          "Your request has been sent. Please wait for host approval."
         );
       } else if (status === "admitted") {
         setParticipantStatus("admitted");
-        setJoinMessage("You have been admitted! You can enter the meeting now.");
+        setJoinMessage("You have been admitted! Enter the meeting now.");
       } else {
         throw new Error("Unexpected response from the meeting service.");
       }
@@ -144,7 +166,7 @@ export default function MeetingPage() {
 
       if (error) throw error;
 
-      setEntered(true);
+      router.replace(`/meeting/${code.toUpperCase()}/room`);
     } catch (error) {
       console.error("Enter meeting error:", error);
       setJoinError(
@@ -152,7 +174,6 @@ export default function MeetingPage() {
           ? error.message
           : "Unable to enter the meeting."
       );
-    } finally {
       setEntering(false);
     }
   }
@@ -171,9 +192,7 @@ export default function MeetingPage() {
         <h1 className="text-3xl font-bold text-red-600 mb-4">
           Unable to Open Meeting
         </h1>
-
         <p className="text-gray-700 mb-6">{errorMessage}</p>
-
         <button
           onClick={() => router.push("/dashboard")}
           className="bg-blue-600 text-white px-6 py-3 rounded-lg"
@@ -212,16 +231,7 @@ export default function MeetingPage() {
           Meeting Status: Active
         </p>
 
-        {entered ? (
-          <div className="bg-green-50 border border-green-300 rounded-lg p-5">
-            <h3 className="text-xl font-bold text-green-700">
-              You have entered the meeting!
-            </h3>
-            <p className="text-gray-700 mt-2">
-              Your meeting entry is recorded. The live meeting room interface is the next development step.
-            </p>
-          </div>
-        ) : participantStatus === "waiting" ? (
+        {participantStatus === "waiting" ? (
           <p className="text-orange-600 font-medium mb-4">
             Your request is waiting for host approval.
           </p>
@@ -233,7 +243,7 @@ export default function MeetingPage() {
           <>
             {meeting.is_locked && (
               <p className="text-orange-600 mb-4">
-                The meeting is locked. You are already admitted, so you can still enter.
+                The meeting is locked. You are already admitted.
               </p>
             )}
 
