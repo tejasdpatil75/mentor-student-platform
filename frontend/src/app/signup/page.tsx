@@ -2,8 +2,13 @@
 "use client";
 
 import { useState } from "react";
+import type { FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { supabase } from "../lib/supabase";
+
 export default function SignupPage() {
+  const router = useRouter();
+
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -11,7 +16,7 @@ export default function SignupPage() {
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function handleSignup(e: React.FormEvent<HTMLFormElement>) {
+  async function handleSignup(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setMessage("");
 
@@ -23,11 +28,11 @@ export default function SignupPage() {
     setLoading(true);
 
     const { error } = await supabase.auth.signUp({
-      email,
+      email: email.trim(),
       password,
       options: {
         data: {
-          full_name: fullName,
+          full_name: fullName.trim(),
           role: role,
         },
       },
@@ -40,7 +45,7 @@ export default function SignupPage() {
       return;
     }
 
-    setMessage("Registration successful! Please check your email to verify your account.");
+    router.push("/login?registered=1");
   }
 
   return (
@@ -101,7 +106,7 @@ export default function SignupPage() {
         </form>
 
         {message && (
-          <p className="mt-4 text-center text-sm text-gray-700">
+          <p className="mt-4 text-center text-sm text-red-600">
             {message}
           </p>
         )}
