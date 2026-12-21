@@ -1,12 +1,15 @@
 
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useState, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../lib/supabase";
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const registered = searchParams.get("registered") === "1";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -19,14 +22,20 @@ export default function LoginPage() {
     setLoading(true);
 
     const { error } = await supabase.auth.signInWithPassword({
-      email,
+      email: email.trim(),
       password,
     });
 
     setLoading(false);
 
     if (error) {
-      setMessage(error.message);
+      if (error.message.toLowerCase().includes("email not confirmed")) {
+        setMessage(
+          "Please verify your email before logging in. Check your inbox."
+        );
+      } else {
+        setMessage(error.message);
+      }
       return;
     }
 
@@ -43,6 +52,13 @@ export default function LoginPage() {
         <p className="mb-6 text-gray-600">
           Login to your MentorConnect account.
         </p>
+
+        {registered && (
+          <p className="mb-4 rounded-lg bg-green-50 p-3 text-center text-sm text-green-700">
+            Account created successfully! Please verify your email before
+            logging in.
+          </p>
+        )}
 
         <form onSubmit={handleLogin} className="space-y-4">
           <input
@@ -73,11 +89,19 @@ export default function LoginPage() {
         </form>
 
         {message && (
-          <p className="mt-4 text-center text-sm text-gray-700">
+          <p className="mt-4 text-center text-sm text-red-600">
             {message}
           </p>
         )}
       </div>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<main className="min-h-screen bg-gray-100" />}>
+      <LoginForm />
+    </Suspense>
   );
 }
