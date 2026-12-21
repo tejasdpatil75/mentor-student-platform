@@ -11,12 +11,21 @@ export default function Home() {
           MentorConnect
         </h1>
 
-        <Link
-          href="/login"
-          className="bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700"
-        >
-          Login
-        </Link>
+        <div className="flex items-center gap-3">
+          <Link
+            href="/login"
+            className="border border-blue-600 text-blue-600 px-5 py-2 rounded-lg hover:bg-blue-50"
+          >
+            Login
+          </Link>
+
+          <Link
+            href="/signup"
+            className="bg-blue-600 text-white px-5 py-2 rounded-lg hover:bg-blue-700"
+          >
+            Sign Up
+          </Link>
+        </div>
       </nav>
 
       <section className="max-w-6xl mx-auto px-6 py-24 text-center">
@@ -49,6 +58,16 @@ export default function Home() {
             Join a Meeting
           </Link>
         </div>
+
+        <p className="mt-6 text-gray-600">
+          New to MentorConnect?{" "}
+          <Link
+            href="/signup"
+            className="text-blue-600 font-semibold hover:underline"
+          >
+            Create an Account
+          </Link>
+        </p>
       </section>
 
       <section className="bg-white py-16 px-6">
